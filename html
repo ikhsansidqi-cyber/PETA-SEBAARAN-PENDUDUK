@@ -1,0 +1,348 @@
+
+# ============================================================
+# PETA PERSEBARAN PENDUDUK KOTA BANDUNG MENURUT KECAMATAN
+# Tahun Data: 2024
+# Metode: Choropleth Map
+# ============================================================
+
+# 1. INSTALL LIBRARY
+# Jalankan terlebih dahulu:
+# pip install pandas geopandas folium branca
+
+import pandas as pd
+import geopandas as gpd
+import folium
+import unicodedata
+import re
+import os
+
+from branca.colormap import linear
+from folium.plugins import Fullscreen, MiniMap
+
+# ============================================================
+# 2. PENGATURAN FILE
+# ============================================================
+
+FILE_GEOJSON = "data/kecamatan_bandung.geojson"
+FILE_CSV = "data/jumlah_penduduk.csv"
+
+OUTPUT_MAP = "peta_persebaran_penduduk_bandung.html"
+
+# Sesuaikan dengan nama kolom dalam GeoJSON
+KOLOM_NAMA = "nama_kecamatan"
+
+TAHUN = 2024
+
+# ============================================================
+# 3. MEMBACA DATA
+# ============================================================
+
+if not os.path.exists(FILE_GEOJSON):
+    raise FileNotFoundError(
+        f"File GeoJSON tidak ditemukan: {FILE_GEOJSON}"
+    )
+
+if not os.path.exists(FILE_CSV):
+    raise FileNotFoundError(
+        f"File CSV tidak ditemukan: {FILE_CSV}"
+    )
+
+geo = gpd.read_file(FILE_GEOJSON)
+data = pd.read_csv(FILE_CSV)
+
+# Memastikan kolom tersedia
+if KOLOM_NAMA not in geo.columns:
+    raise ValueError(
+        f"Kolom '{KOLOM_NAMA}' tidak ditemukan. "
+        f"Kolom tersedia: {list(geo.columns)}"
+    )
+
+if not {"kecamatan", "jumlah_penduduk"}.issubset(data.columns):
+    raise ValueError(
+        "CSV harus memiliki kolom kecamatan dan jumlah_penduduk."
+    )
+
+# ============================================================
+# 4. MEMBERSIHKAN DAN NORMALISASI DATA
+# ============================================================
+
+def normalisasi(nama):
+    nama = str(nama).lower().strip()
+    nama = unicodedata.normalize("NFKD", nama)
+
+    nama = "".join(
+        karakter for karakter in nama
+        if not unicodedata.combining(karakter)
+    )
+
+    nama = re.sub(r"[^a-z0-9]", "", nama)
+
+    return nama
+
+
+geo["kode"] = geo[KOLOM_NAMA].apply(normalisasi)
+data["kode"] = data["kecamatan"].apply(normalisasi)
+
+data["jumlah_penduduk"] = pd.to_numeric(
+    data["jumlah_penduduk"],
+    errors="coerce"
+)
+
+if data["jumlah_penduduk"].isna().any():
+    raise ValueError("Terdapat jumlah penduduk yang tidak valid.")
+
+if data["kode"].duplicated().any():
+    raise ValueError("Ada nama kecamatan duplikat pada CSV.")
+
+# ============================================================
+# 5. MENGGABUNGKAN DATA SPASIAL DAN KEPENDUDUKAN
+# ============================================================
+
+geo = geo.merge(
+    data[["kode", "jumlah_penduduk"]],
+    on="kode",
+    how="left",
+    validate="one_to_one"
+)
+
+if geo["jumlah_penduduk"].isna().any():
+    kecamatan_kosong = geo.loc[
+        geo["jumlah_penduduk"].isna(),
+        KOLOM_NAMA
+    ].tolist()
+
+    raise ValueError(
+        f"Data belum tersedia untuk kecamatan: {kecamatan_kosong}"
+    )
+
+if len(geo) != 30:
+    print(
+        f"PERINGATAN: GeoJSON memiliki {len(geo)} wilayah, "
+        "bukan 30 kecamatan."
+    )
+
+# ============================================================
+# 6. PROYEKSI KOORDINAT
+# ============================================================
+
+if geo.crs is None:
+    raise ValueError(
+        "CRS GeoJSON belum diketahui. Tentukan CRS terlebih dahulu."
+    )
+
+geo = geo.to_crs(epsg=4326)
+
+# ============================================================
+# 7. MENGHITUNG TOTAL PENDUDUK
+# ============================================================
+
+total_penduduk = int(geo["jumlah_penduduk"].sum())
+jumlah_kecamatan = len(geo)
+
+print("======================================")
+print("STATISTIK PENDUDUK KOTA BANDUNG")
+print("======================================")
+print("Tahun:", TAHUN)
+print("Jumlah kecamatan:", jumlah_kecamatan)
+print(f"Total penduduk: {total_penduduk:,} jiwa")
+print("======================================")
+
+# ============================================================
+# 8. MEMBUAT PETA DASAR
+# ============================================================
+
+peta = folium.Map(
+    location=[-6.9147, 107.6098],
+    zoom_start=11,
+    tiles="CartoDB positron",
+    control_scale=True
+)
+
+# ============================================================
+# 9. MEMBUAT GRADASI WARNA
+# ============================================================
+
+nilai_min = geo["jumlah_penduduk"].min()
+nilai_max = geo["jumlah_penduduk"].max()
+
+colormap = linear.YlOrRd_09.scale(
+    nilai_min,
+    nilai_max
+)
+
+colormap.caption = (
+    f"Jumlah Penduduk Kota Bandung Tahun {TAHUN} (Jiwa)"
+)
+
+# ============================================================
+# 10. STYLE WARNA KECAMATAN
+# ============================================================
+
+def style_function(feature):
+
+    jumlah = feature["properties"]["jumlah_penduduk"]
+
+    return {
+        "fillColor": colormap(jumlah),
+        "color": "#333333",
+        "weight": 1.2,
+        "fillOpacity": 0.75
+    }
+
+
+def highlight_function(feature):
+
+    return {
+        "weight": 3,
+        "color": "#000000",
+        "fillOpacity": 0.9
+    }
+
+# ============================================================
+# 11. POPUP INFORMASI KECAMATAN
+# ============================================================
+
+geo["jumlah_format"] = geo["jumlah_penduduk"].apply(
+    lambda x: f"{int(x):,}".replace(",", ".")
+)
+
+geo["label_peta"] = (
+    geo[KOLOM_NAMA].astype(str)
+    + " | "
+    + geo["jumlah_format"]
+    + " jiwa"
+)
+
+folium.GeoJson(
+    geo,
+    name="Persebaran Jumlah Penduduk",
+
+    style_function=style_function,
+
+    highlight_function=highlight_function,
+
+    tooltip=folium.GeoJsonTooltip(
+        fields=[KOLOM_NAMA, "jumlah_format"],
+        aliases=["Kecamatan:", "Jumlah Penduduk:"],
+        localize=True,
+        sticky=True
+    ),
+
+    popup=folium.GeoJsonPopup(
+        fields=[KOLOM_NAMA, "jumlah_format"],
+        aliases=["Nama Kecamatan:", "Jumlah Penduduk (Jiwa):"],
+        localize=True,
+        labels=True
+    )
+).add_to(peta)
+
+# ============================================================
+# 12. LABEL NAMA KECAMATAN
+# ============================================================
+
+for _, row in geo.iterrows():
+
+    titik = row.geometry.representative_point()
+
+    folium.Marker(
+        location=[titik.y, titik.x],
+
+        icon=folium.DivIcon(
+            html=f"""
+            <div style="
+                font-size: 10px;
+                font-weight: bold;
+                color: #222222;
+                text-align: center;
+                width: 120px;
+                text-shadow:
+                    -1px -1px white,
+                    1px 1px white;
+            ">
+            {row[KOLOM_NAMA]}
+            </div>
+            """,
+            icon_size=(120, 20),
+            icon_anchor=(60, 10)
+        )
+    ).add_to(peta)
+
+# ============================================================
+# 13. LEGENDA
+# ============================================================
+
+colormap.add_to(peta)
+
+# ============================================================
+# 14. JUDUL DAN INFORMASI PETA
+# ============================================================
+
+judul = f"""
+<div style="
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 9999;
+    background-color: white;
+    padding: 12px 20px;
+    border: 1px solid #777;
+    border-radius: 6px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+    text-align: center;
+    min-width: 300px;
+">
+    <div style="font-size: 16px; font-weight: bold;">
+        PETA PERSEBARAN PENDUDUK
+    </div>
+    <div style="font-size: 14px;">
+        KOTA BANDUNG TAHUN {TAHUN}
+    </div>
+    <div style="font-size: 12px; margin-top: 5px;">
+        Total Penduduk: {total_penduduk:,} Jiwa
+    </div>
+</div>
+"""
+
+peta.get_root().html.add_child(
+    folium.Element(judul)
+)
+
+# ============================================================
+# 15. MENAMBAHKAN FITUR PETA
+# ============================================================
+
+Fullscreen(
+    position="topright",
+    title="Layar Penuh",
+    title_cancel="Keluar Layar Penuh"
+).add_to(peta)
+
+MiniMap(
+    toggle_display=True,
+    position="bottomleft"
+).add_to(peta)
+
+folium.LayerControl(
+    position="topright",
+    collapsed=True
+).add_to(peta)
+
+# ============================================================
+# 16. MENYIMPAN PETA
+# ============================================================
+
+peta.save(OUTPUT_MAP)
+
+print("\n======================================")
+print("PEMBUATAN PETA BERHASIL!")
+print("======================================")
+print("File output:", OUTPUT_MAP)
+print("Jumlah kecamatan:", jumlah_kecamatan)
+print(f"Total penduduk: {total_penduduk:,} jiwa")
+print("Silakan buka file HTML menggunakan browser.")
+print("======================================")
+
+# ============================================================
+# SELESAI
+# ============================================================
